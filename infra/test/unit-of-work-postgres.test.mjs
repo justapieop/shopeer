@@ -26,6 +26,8 @@ import { OrderCartId1791680000000 } from "../dist/nest/modules/app/migrations/17
 import { Roles1791786448696 } from "../dist/nest/modules/app/migrations/1791786448696-roles.js";
 import { OrderStatus1794000000000 } from "../dist/nest/modules/app/migrations/1794000000000-order-status.js";
 import { OrderDelivered1794200000000 } from "../dist/nest/modules/app/migrations/1794200000000-order-delivered.js";
+import { CheckoutReceipts1794300000000 } from "../dist/nest/modules/app/migrations/1794300000000-checkout-receipts.js";
+import { OrderResponseDto } from "../dist/nest/modules/order/Order.dto.js";
 import { OrderSellers1794050000000 } from "../dist/nest/modules/app/migrations/1794050000000-order-sellers.js";
 
 import { SalesPeriods1794100000000 } from "../dist/nest/modules/app/migrations/1794100000000-sales-periods.js";
@@ -53,7 +55,7 @@ describe("Unit of Work with PostgreSQL", {
       type: "postgres", url: databaseUrl, schema,
       extra: { options: `-c search_path=${schema},public`, max: 8 },
       entities: [SalesPeriodEntity, CartEntity, CartItemEntity, ProductEntity, CategoryEntity, UserEntity, OrderEntity, OrderItemEntity, RoleEntity],
-      migrations: [Init1789712564933, CartAndOrder1790475374461, OrderCartId1791680000000, Roles1791786448696, OrderStatus1794000000000, OrderSellers1794050000000, SalesPeriods1794100000000, OrderDelivered1794200000000],
+      migrations: [Init1789712564933, CartAndOrder1790475374461, OrderCartId1791680000000, Roles1791786448696, OrderStatus1794000000000, OrderSellers1794050000000, SalesPeriods1794100000000, OrderDelivered1794200000000, CheckoutReceipts1794300000000],
     });
     await database.initialize();
     await database.runMigrations();
@@ -86,6 +88,20 @@ describe("Unit of Work with PostgreSQL", {
   });
 
   const sales = () => new SalesUseCase(unitOfWork, ids);
+  it("replays concurrent keyed checkouts and preserves the original receipt after delivery", async () => {
+    const purchase = work => checkout(work).checkoutWithKey("alice", "attempt-1");
+    const [first, second] = await raceSameCart(purchase, purchase);
+    assert.equal(first.status, "fulfilled");
+    assert.equal(second.status, "fulfilled");
+    assert.equal(first.value.replayed, false);
+    assert.equal(second.value.replayed, true);
+    const receipt = OrderResponseDto.from(first.value.order);
+    assert.deepEqual(OrderResponseDto.from(second.value.order), receipt);
+    await checkout().confirmDelivery(receipt.orderId);
+    assert.deepEqual(OrderResponseDto.from((await purchase(unitOfWork)).order), receipt);
+    assert.equal(await database.getRepository(OrderEntity).count(), 1);
+    assert.deepEqual(await stocks(), [9, 0]);
+  });
   it("persists the two-step completion protocol under duplicate confirmations", async () => {
     const useCase = checkout();
     const placed = await useCase.checkout("alice");

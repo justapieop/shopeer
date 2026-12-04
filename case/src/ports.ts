@@ -60,6 +60,8 @@ export interface CategoryRepository {
 }
 
 export interface OrderRepository {
+  fetchCheckoutReceipt(userId: string, key: string): Order | null | Promise<Order | null>;
+  saveCheckoutReceipt(key: string, order: Order): void | Promise<void>;
   fetchHandlerOrders(pagination: Pagination, status?: Order["status"]): Order[] | Promise<Order[]>;
   /** Atomic compare-and-set inside UnitOfWork.execute; stale requests cannot overwrite a later state. */
   transitionStatus(orderId: string, from: Order["status"], to: Order["status"]): boolean | Promise<boolean>;

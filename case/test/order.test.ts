@@ -49,6 +49,18 @@ describe("OrderUseCase", () => {
   });
 
   describe("checkout", () => {
+    it("scopes keys to the buyer, leaves newly added items for a new key, and permits retry after failure", async () => {
+      await expect(orderUseCase.checkoutWithKey("alice", "first")).rejects.toBeInstanceOf(EmptyCartError);
+      await cartUseCase.addItem("alice", "shirt", 1);
+      const first = await orderUseCase.checkoutWithKey("alice", "first");
+      await cartUseCase.addItem("alice", "book", 1);
+      expect(await orderUseCase.checkoutWithKey("alice", "first")).toEqual({ order: first.order, replayed: true });
+      expect((await orderUseCase.checkoutWithKey("alice", "second")).order.items[0]?.productId).toBe("book");
+      await cartUseCase.addItem("bob", "shirt", 1);
+      const other = await orderUseCase.checkoutWithKey("bob", "first");
+      expect(other.replayed).toBe(false);
+      expect(other.order.orderId).not.toBe(first.order.orderId);
+    });
     it("rejects a user without a cart", async () => {
       await expect(orderUseCase.checkout("alice")).rejects.toBeInstanceOf(EmptyCartError);
     });

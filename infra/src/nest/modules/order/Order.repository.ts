@@ -79,6 +79,25 @@ export class OrderItemEntity {
 
 @Injectable()
 export class TypeOrmOrderRepository implements OrderRepository {
+  public async fetchCheckoutReceipt(userId: string, key: string): Promise<Order | null> {
+    const [row] = await this.orderRepository.manager.query(
+      'SELECT receipt FROM checkout_receipts WHERE user_id = $1 AND request_key = $2', [userId, key],
+    );
+    if (!row) return null;
+    const { order, items } = row.receipt;
+    return toDomain({ ...order, createdAt: new Date(order.createdAt) }, items);
+  }
+
+  public async saveCheckoutReceipt(key: string, order: Order): Promise<void> {
+    const manager = this.orderRepository.manager;
+    requireTransaction(manager);
+    const receipt = { order: toOrderEntity(order), items: order.items.map(toOrderItemEntity) };
+    await manager.query(
+      'INSERT INTO checkout_receipts (user_id, request_key, order_id, receipt) VALUES ($1, $2, $3, $4)',
+      [order.userId, key, order.orderId, JSON.stringify(receipt)],
+    );
+  }
+
   public async fetchHandlerOrders(pagination: Pagination, status?: Order["status"]): Promise<Order[]> {
     const entities = await this.orderRepository.find({
       where: status ? { status } : {},
