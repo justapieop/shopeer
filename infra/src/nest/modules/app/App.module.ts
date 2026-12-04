@@ -1,4 +1,5 @@
 import { Module } from "@nestjs/common";
+import { ResilienceModule } from "@nestjs/resilience";
 import { ConfigModule, ConfigService } from "@nestjs/config";
 import { validate } from "./AppConfig.model.js";
 import { TypeOrmModule } from "@nestjs/typeorm";
@@ -14,6 +15,7 @@ import { logRedaction } from "../../common/log-redaction.js";
 
 @Module({
   imports: [
+    ResilienceModule.forRoot(),
     ConfigModule.forRoot({
       cache: true,
       expandVariables: true,

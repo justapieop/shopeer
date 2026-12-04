@@ -1,5 +1,6 @@
 import { BadRequestException, Body, Controller, HttpCode, Inject, Post, Req, Res } from "@nestjs/common";
 import type { User } from "@shopeer/domain";
+import { Bulkhead } from "@nestjs/resilience";
 import { UserRegistrationDto, UserRegisterResponseDto, UserLoginDto } from "./Auth.dto.js";
 import { AuthService } from "./Auth.service.js";
 import { type Request, type Response } from "express";
@@ -7,6 +8,9 @@ import { ApiBody, ApiCookieAuth, ApiCreatedResponse, ApiOkResponse, ApiOperation
 import { ApiErrors } from "../../common/openapi/ApiErrors.js";
 import { ConfigService } from "@nestjs/config";
 import { ACCESS_TOKEN_COOKIE, ACCESS_TOKEN_TTL_SECONDS, REFRESH_TOKEN_COOKIE, REFRESH_TOKEN_COOKIE_PATH, REFRESH_TOKEN_TTL_SECONDS } from "../../common/auth-cookie.js";
+
+// Login and registration draw on the same native password-hashing resources.
+const passwordCapacity = { name: "password-work", maxConcurrent: 4, maxQueue: 0 };
 
 @Controller("/auth")
 @ApiTags("Authentication")
@@ -20,12 +24,14 @@ export class AuthController {
   ) { }
 
   @Post("/register")
+  @Bulkhead(passwordCapacity)
   @ApiOperation({ summary: "Register a user" })
   @ApiBody({ type: UserRegistrationDto })
   @ApiCreatedResponse({ type: UserRegisterResponseDto, description: "The new user is active by default." })
   @ApiErrors(
     { status: 400, description: "Invalid registration data." },
     { status: 409, description: "The username is already registered, including a concurrent registration." },
+    { status: 503, description: "All password-processing slots are occupied." },
   )
   public async register(@Body() data: UserRegistrationDto): Promise<UserRegisterResponseDto> {
     const user: User = await this.authService.registration(data.username, data.password);
@@ -39,6 +45,7 @@ export class AuthController {
   }
 
   @Post("/login")
+  @Bulkhead(passwordCapacity)
   @ApiOperation({ summary: "Log in", description: "Verifies credentials and sets HttpOnly access_token (one hour) and refresh_token (seven days) cookies. Tokens are not returned in JSON." })
   @ApiBody({ type: UserLoginDto })
   @ApiCreatedResponse({
@@ -46,7 +53,10 @@ export class AuthController {
     description: "The authenticated user. The current login endpoint responds with HTTP 201.",
     headers: { "Set-Cookie": { description: "Access and refresh JWT cookies lasting one hour and seven days respectively; HttpOnly, SameSite=Strict, and Secure in production. Refresh cookie is scoped to /auth/refresh.", schema: { type: "string" } } },
   })
-  @ApiErrors({ status: 400, description: "The username or password is invalid." })
+  @ApiErrors(
+    { status: 400, description: "The username or password is invalid." },
+    { status: 503, description: "All password-processing slots are occupied." },
+  )
   public async login(@Body() data: UserLoginDto, @Res({ passthrough: true }) res: Response): Promise<UserRegisterResponseDto> { 
     const user: User | null = await this.authService.login(data.username, data.password);
 
