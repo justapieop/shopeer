@@ -38,9 +38,30 @@ export class TypeOrmSalesRepository implements SalesRepository {
   }
 
   async list(sellerId: string, pagination: Pagination): Promise<SellerProduct[]> {
-    const products = await this.manager.find(ProductEntity, { where: { sellerId }, order: { name: "ASC", id: "ASC" }, skip: paginationOffset(pagination), take: pagination.limit });
-    return Promise.all(products.map(async (product) => ({ productId: product.id, name: product.name, price: product.price, stock: product.stock,
-      periods: await this.manager.find(SalesPeriodEntity, { where: { productId: product.id }, order: { startsAt: "DESC", id: "DESC" }, take: 20 }),
-    })));
+    const products = await this.manager.find(ProductEntity, {
+      select: { id: true, name: true, price: true, stock: true },
+      where: { sellerId }, order: { name: "ASC", id: "ASC" },
+      skip: paginationOffset(pagination), take: pagination.limit,
+    });
+    if (!products.length) return [];
+
+    const page = new Map<string, SellerProduct>();
+    for (const { id, name, price, stock } of products) {
+      page.set(id, { productId: id, name, price, stock, periods: [] });
+    }
+    // Limit each indexed product history before combining the results.
+    const periods = await this.manager.query<SalesPeriod[]>(`
+      SELECT p.id, p.product_id AS "productId", p.quantity, p.remaining,
+             p.additional_stock AS "additionalStock", p.starts_at AS "startsAt", p.ends_at AS "endsAt"
+      FROM unnest($1::text[]) AS requested(id)
+      CROSS JOIN LATERAL (
+        SELECT id, product_id, quantity, remaining, additional_stock, starts_at, ends_at
+        FROM sales_periods WHERE product_id = requested.id
+        ORDER BY starts_at DESC, id DESC LIMIT 20
+      ) AS p
+      ORDER BY p.product_id, p.starts_at DESC, p.id DESC
+    `, [[...page.keys()]]);
+    for (const period of periods) page.get(period.productId)!.periods.push(period);
+    return [...page.values()];
   }
 }
