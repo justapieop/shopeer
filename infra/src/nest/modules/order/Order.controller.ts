@@ -1,11 +1,12 @@
-import { Controller, Get, Header, HttpCode, Inject, Param, Post, Query } from "@nestjs/common";
+import { BadRequestException, Controller, Get, Header, Headers, HttpCode, Inject, Param, Post, Query, Res } from "@nestjs/common";
+import type { Response } from "express";
 import { PaginationQueryDto } from "../../common/Pagination.dto.js";
 import { OrderUseCase } from "@shopeer/case";
 import { Permission, type Order } from "@shopeer/domain";
 import type { User as DomainUser } from "@shopeer/domain";
 import { User as AuthenticatedUser } from "../../common/decorators/User.decorator.js";
 import { OrderResponseDto } from "./Order.dto.js";
-import { ApiCookieAuth, ApiCreatedResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags } from "@nestjs/swagger";
+import { ApiCookieAuth, ApiCreatedResponse, ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiTags } from "@nestjs/swagger";
 import { ApiErrors } from "../../common/openapi/ApiErrors.js";
 import { RequirePermissions } from "../../common/decorators/RequirePermissions.decorator.js";
 
@@ -36,14 +37,21 @@ export class OrderController {
 
   /** Turns the current user's cart into an order. 201 Created on success. */
   @Post("/checkout")
+  @ApiHeader({ name: "Idempotency-Key", required: false, description: "Use a fresh key per purchase and reuse it on retries. Scoped to the buyer. Successful retries return the original receipt." })
   @ApiOperation({ summary: "Check out the current user's cart", description: "Atomically reserves stock, creates the order with price snapshots, and removes purchased cart lines. No request body is needed." })
-  @ApiCreatedResponse({ type: OrderResponseDto })
+  @ApiCreatedResponse({ type: OrderResponseDto, headers: { "Idempotent-Replayed": { description: "True when returning a previous checkout receipt.", schema: { type: "string" } } } })
   @ApiErrors(
+    { status: 400, description: "Invalid idempotency key." },
     { status: 404, description: "A cart product is no longer available." },
     { status: 409, description: "The cart is empty, changed during checkout, or has insufficient stock. Stock conflicts include productIds." },
   )
-  public async checkout(@AuthenticatedUser() user: DomainUser): Promise<OrderResponseDto> {
-    return OrderResponseDto.from(await this.orderUseCase.checkout(user.id));
+  public async checkout(@AuthenticatedUser() user: DomainUser, @Headers("idempotency-key") key: string | undefined,
+    @Res({ passthrough: true }) response: Response): Promise<OrderResponseDto> {
+    if (key === undefined) return OrderResponseDto.from(await this.orderUseCase.checkout(user.id));
+    if (!/^[\x20-\x7e]{1,255}$/.test(key)) throw new BadRequestException("Invalid idempotency key");
+    const result = await this.orderUseCase.checkoutWithKey(user.id, key);
+    if (result.replayed) response.setHeader("Idempotent-Replayed", "true");
+    return OrderResponseDto.from(result.order);
   }
 
   @Get("/orders")

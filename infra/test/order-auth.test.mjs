@@ -30,6 +30,11 @@ describe("order endpoint authorization", () => {
         { provide: AuthorizationUseCase, useValue: new AuthorizationUseCase({ fetchRoleByUserId: async () => missingRole ? null : new Role({ id: "role", name: "Test", permission: bits }) }) },
         { provide: OrderUseCase, useValue: {
           checkout: async (id) => { operations.push(["checkout", id]); return order; },
+          checkoutWithKey: async (id, key) => {
+            const replayed = operations.some(([operation, buyer, attempt]) => operation === "keyed" && buyer === id && attempt === key);
+            operations.push(["keyed", id, key]);
+            return { order, replayed };
+          },
           listOrders: async (id) => { operations.push(["list", id]); return [order]; },
           getOrder: async (id) => { operations.push(["get", id]); return order; },
           confirmReceipt: async (id) => { operations.push(["receipt", id]); return order; },
@@ -46,6 +51,18 @@ describe("order endpoint authorization", () => {
   });
   after(async () => { await app?.close(); });
   beforeEach(() => { bits = 1n << BigInt(Permission.Buy.offset); suspended = false; missingRole = false; operations = []; });
+
+  it("accepts a checkout key, identifies replays, and rejects malformed keys", async () => {
+    const send = key => request(app.getHttpServer()).post("/checkout")
+      .set("Cookie", `access_token=${jwt.sign({ sub: "buyer" }, secret)}`).set("Idempotency-Key", key);
+    for (const key of ["", "k".repeat(256)]) await send(key).expect(400);
+    assert.deepEqual(operations, []);
+    const first = await send("purchase-1").expect(201);
+    assert.equal(first.headers["idempotent-replayed"], undefined);
+    const retry = await send("purchase-1").expect(201).expect("Idempotent-Replayed", "true");
+    assert.deepEqual(retry.body, first.body);
+    assert.deepEqual(operations, [["keyed", "buyer", "purchase-1"], ["keyed", "buyer", "purchase-1"]]);
+  });
 
   for (const [method, path] of [["post", "/checkout"], ["get", "/orders"], ["get", "/orders/order"], ["post", "/orders/order/confirm-receipt"]]) {
     const send = (authenticated = true) => {

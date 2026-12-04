@@ -74,15 +74,21 @@ export class OrderUseCase {
    * atomically and throws `OutOfStockError` for the buyer who comes second.
    */
   public async checkout(userId: string): Promise<Order> {
-    return this.unitOfWork.execute((repositories) =>
+    const result = await this.unitOfWork.execute((repositories) =>
       this.checkoutWithinTransaction(userId, repositories),
     );
+    return result.order;
+  }
+
+  public checkoutWithKey(userId: string, key: string): Promise<{ order: Order; replayed: boolean }> {
+    return this.unitOfWork.execute((repositories) => this.checkoutWithinTransaction(userId, repositories, key));
   }
 
   private async checkoutWithinTransaction(
     userId: string,
     { carts, cartItems, products: productRepository, orders }: RepositorySet,
-  ): Promise<Order> {
+    key?: string,
+  ): Promise<{ order: Order; replayed: boolean }> {
     const cart: Cart | null =
       await carts.fetchCartByUserId(userId);
 
@@ -92,6 +98,10 @@ export class OrderUseCase {
 
     // All cart writes take this same lock before reading any cart lines.
     await carts.lockCart(cart.cartId);
+    if (key !== undefined) {
+      const receipt = await orders.fetchCheckoutReceipt(userId, key);
+      if (receipt) return { order: receipt, replayed: true };
+    }
 
     const items: CartItem[] =
       await cartItems.fetchCartItemsByCartId(cart.cartId);
@@ -152,8 +162,8 @@ export class OrderUseCase {
     });
 
     await orders.placeOrder(order, cart.cartId);
-
-    return order;
+    if (key !== undefined) await orders.saveCheckoutReceipt(key, order);
+    return { order, replayed: false };
   }
 
   /** The user's orders, newest first. */

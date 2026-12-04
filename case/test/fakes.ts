@@ -208,6 +208,13 @@ export class InMemoryCartItemRepository implements CartItemRepository {
 
 /** Follows the placeOrder contract in memory (single-threaded, so no locking needed). */
 export class InMemoryOrderRepository implements OrderRepository {
+  readonly receipts = new Map<string, Order>();
+  fetchCheckoutReceipt(userId: string, key: string): Order | null {
+    return this.receipts.get(JSON.stringify([userId, key])) ?? null;
+  }
+  saveCheckoutReceipt(key: string, order: Order): void {
+    this.receipts.set(JSON.stringify([order.userId, key]), order);
+  }
   public fetchHandlerOrders(pagination: Pagination, status?: Order["status"]): Order[] {
     return [...this.orders.values()].filter(order => !status || order.status === status)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.orderId.localeCompare(a.orderId))
@@ -299,7 +306,7 @@ export class InMemoryUnitOfWork implements UnitOfWork {
     };
     const snapshots = [
       restore(this.carts.carts), restore(this.cartItems.items),
-      restore(this.products.products), restore(this.orders.orders),
+      restore(this.products.products), restore(this.orders.orders), restore(this.orders.receipts),
       restore(this.users.users), restore(this.categories.categories),
       restore(this.roles.roles), restore(this.roles.userRoles),
     ];
