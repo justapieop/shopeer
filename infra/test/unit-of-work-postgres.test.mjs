@@ -31,7 +31,7 @@ import { OrderResponseDto } from "../dist/nest/modules/order/Order.dto.js";
 import { OrderSellers1794050000000 } from "../dist/nest/modules/app/migrations/1794050000000-order-sellers.js";
 
 import { SalesPeriods1794100000000 } from "../dist/nest/modules/app/migrations/1794100000000-sales-periods.js";
-import { SalesPeriodEntity } from "../dist/nest/modules/product/Sales.repository.js";
+import { SalesPeriodEntity, TypeOrmSalesRepository } from "../dist/nest/modules/product/Sales.repository.js";
 
 // Explicit opt-in. Each run owns a unique schema; existing tables are untouched.
 const databaseUrl = process.env.UOW_TEST_DATABASE_URL;
@@ -88,6 +88,33 @@ describe("Unit of Work with PostgreSQL", {
   });
 
   const sales = () => new SalesUseCase(unitOfWork, ids);
+  it("loads one page of products and the latest 20 periods per product in two queries", async () => {
+    await database.query("UPDATE products SET seller_id = 'alice'");
+    await database.query(`INSERT INTO sales_periods
+      (id, product_id, quantity, remaining, additional_stock, starts_at, ends_at)
+      SELECT p.id || '-' || lpad(n::text, 2, '0'), p.id, 1, 1, 0, now(), now() + interval '1 day'
+      FROM products p CROSS JOIN generate_series(1, 24) n`);
+    const runner = database.createQueryRunner();
+    await runner.connect();
+    try {
+      let queries = 0;
+      const query = runner.query.bind(runner);
+      runner.query = (...args) => { queries++; return query(...args); };
+      const repository = new TypeOrmSalesRepository(runner.manager, () => {});
+      const page = await repository.list("alice", { page: 1, limit: 100 });
+      assert.equal(queries, 2);
+      assert.deepEqual(page.map(product => product.name), ["Last", "Plenty"]);
+      for (const product of page) {
+        assert.deepEqual(product.periods.map(period => period.id),
+          Array.from({ length: 20 }, (_, i) => product.productId + "-" + String(24 - i).padStart(2, "0")));
+        assert.ok(product.periods[0].startsAt instanceof Date);
+      }
+      assert.deepEqual(await repository.list("bob", { page: 1, limit: 100 }), []);
+      assert.equal(queries, 3);
+    } finally {
+      await runner.release();
+    }
+  });
   it("replays concurrent keyed checkouts and preserves the original receipt after delivery", async () => {
     const purchase = work => checkout(work).checkoutWithKey("alice", "attempt-1");
     const [first, second] = await raceSameCart(purchase, purchase);
